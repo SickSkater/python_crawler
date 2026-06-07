@@ -1,408 +1,484 @@
-# Graph Databases for OSINT and Passive Reconnaissance
-### A Hands-On Lab with Neo4j
+# Grafové databáze pro OSINT a pasivní průzkum
+### Praktická cvičení s Neo4j
 
 ---
 
-## Section 1 — Why a Graph Database?
+## Sekce 1 - Proč grafová databáze?
 
-### The problem with traditional databases
+### Problém s tradičními databázemi
 
-When you're doing recon on a target, the data you collect is not a table. It's a web — pages link to pages, emails belong to users, users appear on multiple pages, phone numbers cluster around specific profiles. A relational database forces you to flatten that structure into rows and joins. The more complex the relationship, the uglier the query.
+Při průzkumu cíle typicky nesbíráme tabulku. Sbíráme síť vztahů: stránky odkazují na jiné stránky, e-mailové adresy se objevují u lidí, telefonní čísla se opakují napříč profily, dokumenty visí pod konkrétními sekcemi webu.
 
-A **graph database** stores data the way it actually is: nodes connected by edges. No joins. No foreign keys. Just *"this thing is connected to that thing, and here's why."*
+Relační databáze taková data zvládne, ale často nás nutí vztahy zploštit do řádků a spojovat je přes JOINy nebo rekurzivní CTE. Čím více nás zajímají vazby, tím méně přirozeně se takové dotazy píšou.
 
-### Alternatives to Neo4j
+Grafová databáze ukládá data podobně, jako o nich přemýšlíme: **uzly** propojené **hranami**. Stránka je uzel. E-mail je vlastnost nebo samostatný artefakt. Odkaz je hrana. Dotaz pak neříká "spoj tyto tabulky", ale "najdi cestu, sousedy, společný výskyt nebo vazbu".
 
-| Tool | Type | Good for | Drawback |
+### Alternativy k Neo4j
+
+| Nástroj | Typ | V čem je dobrý | Nevýhoda pro toto cvičení |
 |---|---|---|---|
-| **Neo4j** | Native graph DB | Complex relationship queries, visualization | Heavier setup |
-| **ArangoDB** | Multi-model (graph + document) | Flexibility | Less mature graph query language |
-| **Amazon Neptune** | Managed cloud graph DB | AWS-integrated production workloads | Costly, no local option |
-| **TigerGraph** | Enterprise graph DB | Massive-scale analytics | Overkill for most tasks, expensive |
-| **SQLite + recursive CTEs** | Relational with graph hacks | Quick and dirty traversal | Painful for anything complex |
-| **NetworkX (Python)** | In-memory graph library | Analysis and scripting | Not a database, no persistence |
+| **Neo4j** | Nativní grafová databáze | Čitelné dotazy v Cypheru, lokální Docker, Neo4j Browser s vizualizací | Vyžaduje samostatnou databázi |
+| **ArangoDB** | Multi-model databáze | Kombinuje grafy, JSON dokumenty, key-value úložiště a vyhledávání | Pro výuku Cypheru a ekosystému Neo4j je méně přímočará |
+| **Amazon Neptune** | Plně spravovaná cloudová grafová databáze | Produkční nasazení v AWS, Gremlin/openCypher/SPARQL | Vyžaduje AWS účet, stojí peníze a není vhodná pro lokální cvičení |
+| **TigerGraph** | Enterprise grafová analytika | Velké distribuované grafy a real-time analytika | Zbytečně těžké pro lokální výuku |
+| **SQLite + rekurzivní CTE** | Relační databáze s grafovými dotazy | Jednoduchý lokální soubor | Složitější průchody grafem rychle bolí |
+| **NetworkX** | Python knihovna v paměti | Analýza a algoritmy ve skriptu | Není to databáze ani trvalé úložiště |
 
-Neo4j wins for this use case because it runs locally, has a built-in browser with graph visualization, and its query language (Cypher) is readable enough to teach in an afternoon.
+Neo4j se sem hodí, protože běží lokálně, má hotovou grafovou vizualizaci a Cypher je čitelný i pro lidi, kteří grafové databáze vidí poprvé.
 
-### Similar commercial tools — and why we're building our own
+### Podobné OSINT nástroje
 
-**Maltego** is the industry standard for OSINT graph analysis. It can automatically crawl websites, correlate email addresses, map social networks, and visualize the result as an interactive graph. A commercial license costs around **$5,000 per year**. It is the tool professional pentesters and threat intelligence analysts use every day.
+**Maltego** je známý komerční nástroj pro analýzu vazeb a OSINT pracovní postupy. Aktuální cena už není prostých "asi 5 000 USD ročně": podle oficiálního ceníku má Maltego bezplatný plán Basic, placený plán Entry za 3 000 EUR ročně, plán Professional za 7 500 EUR ročně a Enterprise podle dohody.
 
-**SpiderFoot** is an open-source alternative that automates OSINT collection across dozens of data sources. **Recon-ng** is a modular recon framework similar in spirit to Metasploit but for passive reconnaissance. **theHarvester** specializes specifically in harvesting emails and hostnames.
+**SpiderFoot** je open-source framework pro automatizaci OSINT, který sbírá a propojuje informace z velkého počtu veřejných i komerčních zdrojů.
 
-What all of these tools have in common: they collect data and present it in a graph so you can see relationships a spreadsheet would hide.
+**Recon-ng** je modulární framework pro průzkum. Pracuje podobně jako konzolové nástroje pro penetrační testování: vybíráte moduly, nastavujete vstupy a ukládáte výsledky do pracovního prostoru.
 
-We are building a targeted, lightweight version of the same thing — a web crawler that feeds directly into Neo4j, so you can run the same kinds of relationship queries these commercial tools run, without spending $5,000 or depending on third-party APIs.
+**theHarvester** se zaměřuje na sběr veřejných artefaktů k doméně, například jmen, e-mailů, IP adres, subdomén a URL.
 
-### Why this approach fits our use case
+Tyto nástroje mají společné to, že ze zdánlivě oddělených drobků skládají vztahy. V tomto cvičení stavíme menší a cílenější variantu: crawler, tedy webový procházeč, který ukládá strukturu webu a nalezené kontakty přímo do Neo4j.
 
-- **Passive reconnaissance only** — we only read publicly available pages. No exploits, no scanners, no active probing. Legally clean.
-- **Graph structure matches the data** — the web is literally a graph. Pages link to pages. Storing it in a graph database is the natural representation.
-- **Relationship queries become trivial** — finding all pages two hops from a known email address is one line of Cypher. In SQL it is a recursive CTE that nobody wants to write.
-- **Local and offline** — no API keys, no rate limits imposed by a vendor, no data leaving your machine.
+### Proč to dává smysl tady
 
----
+- **Rozsah je kontrolovaný** - pracujeme jen s cíli, ke kterým máme oprávnění, a s veřejně dostupnými nebo výukově připravenými stránkami.
+- **Web je přirozený graf** - stránky, obrázky, dokumenty a odkazy jsou síť, ne tabulka.
+- **Dotazy nad vztahy jsou jednoduché** - "kde se tato adresa objevuje a co na ty stránky odkazuje" je v Cypheru krátký dotaz.
+- **Lokální práce** - data zůstávají ve vašem prostředí, bez API klíčů a bez vendor lock-inu.
+- **Dobrá výuka** - výsledek je vidět v grafu, takže studenti rychle pochopí, proč vztahy mění způsob analýzy.
 
-## Section 2 — What You Can Actually Do With This
-
-The crawler stores every page it visits as a node, with extracted metadata including all email addresses and phone numbers found on the page. Every link between pages becomes an edge. This simple structure enables a surprising range of reconnaissance scenarios.
-
-### Contact harvesting at scale
-
-The most immediate use: **automatically extract every email address and phone number from an entire website in minutes.** A manual review of a 500-page site would take days. The crawler does it while you have coffee. The results land in Neo4j where you can query, filter, and pivot on them instantly.
-
-**Example:** crawl a company's public website, then query for all email domains. If `@company.cz` appears on 40 pages but `@gmail.com` appears on 3 of them, those Gmail addresses belong to people who broke the corporate email policy — potentially careless users, contractors, or shadow IT.
-
-### Staff identification and organizational mapping
-
-Email addresses follow patterns: `firstname.lastname@company.cz`, `f.lastname@company.cz`, `firstname@department.company.cz`. Once you have a corpus of real addresses from a target organization, you can **reverse-engineer the naming convention** and generate a list of probable addresses for any employee — even ones who never posted their email publicly.
-
-Phone numbers on public profiles often belong to mobile phones, which are registered to individuals. A single phone number appearing on multiple pages across different contexts is a strong signal that you've found a significant person in the organization.
-
-### Hidden page discovery
-
-The graph structure reveals pages that exist but are not linked from the main navigation — **orphaned pages**. These are often:
-
-- Old admin interfaces that were forgotten rather than deleted
-- Staging or test environments accidentally left public
-- API documentation meant for internal use
-- Former employee profiles that were de-listed but not removed
-
-A query for nodes with no incoming edges, at a depth reachable from the seed, surfaces all of them instantly.
-
-### Relationship pivoting
-
-This is where graph databases genuinely beat every other approach. **Given a known email address, find every page it appears on. From those pages, find every other email address that co-occurs. From those addresses, find the pages they appear on.** This is a two-hop traversal that takes one Cypher query and produces a map of who is connected to whom, through which pages.
-
-In a corporate context: you find one employee's personal Gmail on the company forum. That Gmail appears alongside five other addresses on the same thread. Three of those addresses appear together on a different page. You've just mapped a team without ever logging in or triggering a single alert.
-
-### Temporal attack surface analysis
-
-Every node is timestamped when it was crawled. Run the crawler weekly against the same target. **New nodes that appear between runs represent new pages** — product launches, job postings, new employee profiles, newly exposed API endpoints. Changes in existing nodes (new emails, new phone numbers) represent updated content. Automated diffing of the graph across time is a lightweight continuous monitoring setup.
-
-### Cross-site correlation
-
-Run the crawler against multiple related targets — a company's main site, their careers page, their LinkedIn company page (public portions), their GitHub organization page. The same email address appearing across multiple sites, or the same phone number format appearing on unrelated domains, **links those identities together** even when the person didn't intend them to be connected.
+Poznámka k bezpečnosti: "pasivní" neznamená "bez pravidel". Crawler pořád posílá HTTP požadavky. Používejte ho jen se souhlasem, s rozumně nastaveným `--delay`, v omezeném rozsahu a s vědomím, že tento nástroj sám nevynucuje `robots.txt`.
 
 ---
 
-## Section 3 — The Tool
+## Sekce 2 - Co s tím lze dělat
 
-### Source code
+Crawler ukládá navštívené stránky jako uzly, z HTML extrahuje e-mailové adresy a telefonní čísla a mezi stránkami zapisuje vztahy `LINKS_TO`. I takhle jednoduchý model stačí na užitečné scénáře.
 
-> **GitHub:** `[PLACEHOLDER — INSERT REPOSITORY URL HERE]`
+### Audit veřejně vystavených kontaktů
 
-Clone the repository and install dependencies:
+První použití je přímočaré: zjistit, kolik e-mailů a telefonních čísel organizace veřejně vystavuje.
+
+Ruční kontrola stovek stránek trvá dlouho. Crawler data projde, uloží je do Neo4j a analytik je může okamžitě filtrovat podle domén, počtu výskytů nebo konkrétních stránek.
+
+Příklad: na firemním webu se očekává doména `@company.cz`, ale objevují se i osobní adresy `@gmail.com` nebo `@seznam.cz`. To nemusí být incident, ale je to dobrý kandidát na interní kontrolu, úpravu webu nebo školení.
+
+### Mapování osob a organizačních vzorců
+
+E-mailové adresy často prozradí konvenci: `jmeno.prijmeni@company.cz`, `p.prijmeni@company.cz`, `jmeno@oddeleni.company.cz`.
+
+Pokud máme dost veřejných příkladů, můžeme pochopit vzor a lépe chránit organizaci před hádáním adres, sociálním inženýrstvím a úniky kontaktů. Cílem tohoto cvičení není útočit, ale ukázat, jak snadno lze z veřejných dat vyčíst strukturu organizace.
+
+Telefonní čísla jsou podobně citlivá. Jedno číslo na více stránkách může ukazovat na konkrétní roli, tým, kancelář nebo osobu, která se opakovaně objevuje v důležitých kontextech.
+
+### Hledání zapomenutých nebo hluboko zanořených stránek
+
+Graf pomáhá odhalit stránky s nízkým počtem příchozích odkazů, velkou vzdáleností od titulní stránky nebo nečekaným umístěním v hierarchii webu.
+
+Takové stránky často bývají:
+
+- staré kontaktní nebo profilové stránky,
+- dokumentace, která měla být interní,
+- testovací nebo staging odkazy omylem ponechané veřejně,
+- historické soubory, které už nikdo neudržuje.
+
+Ne každá taková stránka je problém. Graf ale rychle ukáže, co stojí za ruční kontrolu.
+
+### Pivotování přes vztahy
+
+Tady grafová databáze opravdu vynikne.
+
+Začneme známým artefaktem, třeba e-mailovou adresou. Najdeme všechny stránky, kde se objevuje. Z těchto stránek získáme další e-maily a telefony. Pak najdeme stránky, kde se tyto nové artefakty opakují. Výsledkem je mapa souvislostí, kterou by tabulka zobrazovala mnohem hůř.
+
+V obranném scénáři to pomáhá odpovědět na otázky:
+
+- Které stránky vystavují nejvíce osobních údajů?
+- Které kontakty se objevují spolu?
+- Kde se opakují osobní e-mailové domény?
+- Jaké stránky odkazují na citlivější profily nebo dokumenty?
+
+### Časová analýza
+
+Každý uzel obsahuje čas `crawled_at`. Pro skutečnou časovou analýzu je potřeba ukládat oddělené snímky, používat samostatné databáze nebo data před každým během resetovat a exportovat.
+
+Důvod: crawler při startu načte URL, které už v databázi existují, a standardně je znovu nestahuje. To je dobré pro navázání na předchozí běh, ale samo o sobě to není plnohodnotný systém pro porovnávání změn v obsahu.
+
+Použitelný postup pro monitoring:
+
+- spustit procházení do čisté databáze,
+- exportovat seznam URL, kontaktů a vztahů,
+- další týden postup zopakovat do nového snímku,
+- porovnat nové a zmizelé uzly, kontakty a vztahy.
+
+### Korelace mezi více weby
+
+Crawler umí přijmout více počátečních URL. V rámci povoleného rozsahu tak lze porovnat hlavní web, kariérní sekci, dokumentační web nebo veřejnou organizaci na GitHubu.
+
+Stejný e-mail, telefon nebo dokument na více webech může ukazovat na vztah mezi týmy, projekty nebo dodavateli. U externích platforem je potřeba respektovat jejich podmínky použití a právní rámec.
+
+---
+
+## Sekce 3 - Nástroj
+
+### Zdrojový kód
+
+> **GitHub:** `https://github.com/Blacki005/python_crawler`
+
+Instalace:
 
 ```bash
-git clone [REPOSITORY URL]
-cd [REPOSITORY NAME]
+git clone https://github.com/Blacki005/python_crawler.git
+cd python_crawler
 pip install -r requirements.txt
 ```
 
-Requirements: Python 3.10+, a running Neo4j instance (local Docker or installed), and `curl-cffi` for Cloudflare-bypass TLS fingerprinting.
+Požadavky:
 
-Start Neo4j locally with Docker:
+- Python 3.10 nebo novější,
+- běžící Neo4j instance,
+- `curl-cffi` pro TLS fingerprinting podobný běžnému prohlížeči,
+- `beautifulsoup4` a `lxml` pro parsování HTML,
+- `neo4j` Python driver pro zápis do grafu.
+
+`curl-cffi` umí napodobovat TLS/JA3 fingerprinty prohlížečů, ale nezaručuje obejití Cloudflare ani jiné ochrany. U chráněných stránek nebo stránek vyžadujících přihlášení obvykle potřebujete platné cookies a oprávnění. V této verzi crawler posílá cookies jen na počáteční hostitele a jejich subdomény.
+
+Start lokální Neo4j databáze:
 
 ```bash
 docker compose up -d
 ```
 
-Neo4j Browser is then available at `http://localhost:7474` (default login: `neo4j` / `password`).
+Neo4j Browser pak běží na `http://localhost:7474` s výchozím přihlášením `neo4j` / `password`.
 
-### How to run it
-
-```bash
-python3 crawler.py [OPTIONS] [URL ...]
-```
-
-Basic example — crawl a site two levels deep:
+### Spuštění
 
 ```bash
-python3 crawler.py https://www.example.com --depth 2
+python crawler.py [OPTIONS] [URL ...]
 ```
 
-With cookies (required for sites behind Cloudflare or login):
+Základní příklad - projít web do hloubky 2:
 
 ```bash
-python3 crawler.py https://www.example.com --depth 2 --cookies-file cookie.json
+python crawler.py https://www.example.com --depth 2 --same-domain
 ```
 
-Targeted extraction from a known list of URLs (no link following):
+S cookies pro autorizovanou relaci:
 
 ```bash
-python3 crawler.py --url-list suspicious_profiles.txt --cookies-file cookie.json
+python crawler.py https://www.example.com --depth 2 --same-domain --cookies-file cookies.json
 ```
 
-### All arguments
+Cílená extrakce ze známého seznamu URL bez následování odkazů:
 
-| Argument | Default | Description |
-|---|---|---|
-| `URL [URL ...]` | — | One or more seed URLs. Not required when `--url-list` is used. |
-| `-d N`, `--depth N` | `2` | Maximum crawl depth. `0` fetches seed pages only. |
-| `-w N`, `--workers N` | `8` | Number of parallel crawler threads. |
-| `--timeout N` | `10` | HTTP request timeout in seconds. |
-| `--delay N` | `0.5` | Per-domain politeness delay in seconds between requests. |
-| `--same-domain` | off | Only follow links within the seed domain(s). |
-| `--url-filter SUBSTRING [...]` | — | Only follow links whose URL contains **all** given substrings. |
-| `--url-deny SUBSTRING [...]` | — | Skip any link whose URL contains **any** given substring. Deny takes priority over allow. |
-| `--url-list PATH` | — | Path to a plain-text file with one URL per line. Fetches each URL exactly once — no link following, no depth traversal. |
-| `--cookies-file PATH` | — | Path to a JSON file with cookies exported from Firefox (`{"name": "value", ...}`). |
-| `--neo4j-uri URI` | `bolt://localhost:7687` | Neo4j Bolt connection URI. |
-| `--neo4j-user USER` | `neo4j` | Neo4j username. |
-| `--neo4j-password PASS` | `password` | Neo4j password. |
-| `--reset-db` | off | Delete all nodes and relationships before crawling. Add `--yes` to skip confirmation. |
-| `-v`, `--verbose` | off | Enable debug logging. |
+```bash
+python crawler.py --url-list suspicious_profiles.txt --cookies-file cookies.json
+```
 
-### What gets stored in Neo4j
+### Argumenty
 
-Every crawled URL becomes a node with one of three labels:
+| Argument | Výchozí hodnota | Popis |
+|---|---:|---|
+| `URL [URL ...]` | - | Jedna nebo více počátečních URL. Není povinné, pokud používáte `--url-list`. |
+| `-d N`, `--depth N` | `2` | Maximální hloubka procházení. `0` stáhne jen počáteční stránky. |
+| `-w N`, `--workers N` | `8` | Počet paralelních vláken crawleru. |
+| `--timeout N` | `10` | Timeout HTTP požadavku v sekundách. |
+| `--delay N` | `0.5` | Pauza mezi požadavky na stejnou doménu. |
+| `--same-domain` | vypnuto | Následuje pouze odkazy v doménách počátečních URL. |
+| `--url-filter SUBSTRING [...]` | - | Následuje jen URL obsahující všechny zadané podřetězce. |
+| `--url-deny SUBSTRING [...]` | - | Přeskočí URL obsahující libovolný zadaný podřetězec. Deny má přednost. |
+| `--url-list PATH` | - | Textový soubor s jednou URL na řádek. Každá URL se stáhne jednou, bez rekurze. |
+| `--cookies-file PATH` | - | JSON objekt s cookies: `{"name": "value", "name2": "value2"}`. |
+| `--neo4j-uri URI` | `bolt://localhost:7687` | Bolt URI Neo4j databáze. |
+| `--neo4j-user USER` | `neo4j` | Uživatelské jméno do Neo4j. |
+| `--neo4j-password PASS` | `password` | Heslo do Neo4j. |
+| `--reset-db` | vypnuto | Smaže všechny uzly, vztahy a databázová omezení vytvořená crawlerem, potom skončí. |
+| `--yes` | vypnuto | Přeskočí potvrzení pro `--reset-db`. |
+| `-v`, `--verbose` | vypnuto | Zapne debug logování. |
 
-- **`link`** — an HTML page
-- **`img`** — an image resource
-- **`document`** — a downloadable file (PDF, DOCX, ZIP, etc.)
+### Co se ukládá do Neo4j
 
-Every hyperlink or resource reference found on a page becomes a `LINKS_TO` relationship between nodes.
+Každá stažená URL se uloží jako uzel s jedním z těchto štítků:
 
-Node properties:
+- **`link`** - HTML stránka nebo obecný webový zdroj,
+- **`img`** - obrázek,
+- **`document`** - soubor ke stažení, například PDF, DOCX, XLSX nebo ZIP.
 
-| Property | Description |
+Odkazy a zdroje, které crawler v rámci nastavené hloubky a filtrů následuje, se ukládají jako vztahy:
+
+```cypher
+(a)-[:LINKS_TO]->(b)
+```
+
+Vlastnosti uzlu:
+
+| Vlastnost | Popis |
 |---|---|
-| `url` | Canonical URL (unique identifier, fragment stripped) |
-| `title` | Page `<title>` tag content |
-| `description` | Meta description or Open Graph description |
+| `url` | Kanonická URL bez fragmentu |
+| `title` | Obsah HTML tagu `<title>` |
+| `description` | Meta description nebo Open Graph description |
 | `keywords` | Meta keywords |
 | `content_type` | HTTP Content-Type |
-| `status_code` | HTTP response status code |
-| `crawled_at` | ISO-8601 timestamp |
-| `emails` | Array of all email addresses found on the page |
-| `phones` | Array of all phone numbers found on the page (9-digit local or +12-digit international) |
-| `error` | Fetch error message if the request failed |
+| `status_code` | HTTP status kód |
+| `crawled_at` | Časové razítko ve formátu ISO-8601 |
+| `emails` | Pole nalezených e-mailových adres |
+| `phones` | Pole nalezených telefonních čísel, například `777123456` nebo `+420777123456` |
+| `error` | Zkrácená chyba, pokud požadavek selhal |
 
 ---
 
-## Section 4 — Tasks
+## Sekce 4 - Úkoly
 
-> **Before you start:** Open Neo4j Browser at `http://localhost:7474` and log in. The instructor has already run the crawler against the target site. You are working with a read-only local database — you are not sending any requests to the target, and you are not doing anything illegal.
+> **Než začnete:** Otevřete Neo4j Browser na `http://localhost:7474` a přihlaste se. Lektor už crawler spustil proti výukovému cíli. Pracujete s lokální databází, neposíláte požadavky na žádný cizí web.
 >
-> **How to run a query:** Type or paste it into the input bar at the top of Neo4j Browser and press `Ctrl+Enter` (or click the play button).
+> **Jak spustit dotaz:** Vložte dotaz v Cypheru do horního vstupního pole v Neo4j Browseru a stiskněte `Ctrl+Enter` nebo tlačítko play.
 >
-> **Cypher basics you need to know:**
-> - `MATCH` finds things in the database
-> - `WHERE` filters results
-> - `RETURN` decides what you see
-> - `n.emails` is the emails array stored on node `n`
-> - `size(n.emails)` is how many emails are in that array
-> - `UNWIND` expands an array into individual rows — like a for-each loop
+> **Minimum z Cypheru:**
+> - `MATCH` hledá vzory v grafu
+> - `WHERE` filtruje výsledky
+> - `RETURN` říká, co se má zobrazit
+> - `n.emails` je pole e-mailů uložené na uzlu `n`
+> - `size(n.emails)` je počet položek v poli
+> - `UNWIND` rozbalí pole na jednotlivé řádky
+> - `coalesce(n.emails, [])` použije prázdné pole, pokud vlastnost chybí
 
 ---
 
-### Task 1 — Who can harvest the most personal information?
+### Úkol 1 - Kdo najde nejvíce kontaktních údajů?
 
-**Goal:** Find the total number of unique emails and phone numbers you can collect from the entire crawled dataset. Compare your number with other students. Whoever finds the most wins.
+**Cíl:** Zjistěte celkový počet unikátních e-mailů a telefonních čísel v celé databázi.
 
-**Hint:** You need to count distinct values across all nodes. The emails and phones are stored as arrays on each node, so you need to "unwind" them first to count individuals.
-
-Start by just seeing what's there:
+Začněte tím, že se podíváte, co v datech je:
 
 ```cypher
 MATCH (n)
-WHERE size(n.emails) > 0 OR size(n.phones) > 0
+WHERE size(coalesce(n.emails, [])) > 0
+   OR size(coalesce(n.phones, [])) > 0
 RETURN n.url, n.emails, n.phones
 LIMIT 20
 ```
 
-Then try to count totals. You'll need `UNWIND` to expand the arrays, and `count(DISTINCT ...)` to avoid counting duplicates. Think about how you would count all unique emails across all nodes.
+Pak spočítejte unikátní hodnoty. Budete potřebovat `UNWIND` a `count(DISTINCT ...)`.
 
-> **Tip:** `UNWIND n.emails AS email` turns the array `["a@b.com", "c@d.com"]` into two separate rows, each with one email address.
-
----
-
-### Task 2 — Find the three pages leaking the most contact information
-
-**Goal:** Rank pages by how much contact information they expose. The "leakiest" page is the one with the highest combined count of emails and phones.
-
-**Hint:** You want to compute `size(n.emails) + size(n.phones)` for each node, then sort by that number in descending order and take the top 3.
-
-Useful keywords: `ORDER BY`, `DESC`, `LIMIT`
-
-Start by thinking about what you want each row to contain: the URL, the email count, the phone count, and the total. Then sort.
-
-> **Tip:** In Cypher, you can sort by a computed value. If you name it in your `RETURN` clause, you can reference that name in `ORDER BY`.
+> **Tip:** `UNWIND n.emails AS email` změní pole `["a@b.com", "c@d.com"]` na dva řádky.
 
 ---
 
-### Task 3 — Are any email domains repeated across multiple pages?
+### Úkol 2 - Najděte tři stránky s největším únikem kontaktů
 
-**Goal:** Find email domains (the part after `@`) that appear on more than one page. A domain like `@company.cz` showing up on many pages suggests employees are posting work contact details publicly. A `@gmail.com` appearing on a company site is interesting for different reasons.
+**Cíl:** Seřaďte stránky podle počtu vystavených kontaktů. Stránka s největším únikem je ta, na které je nejvyšší součet e-mailů a telefonů.
 
-**Hint:** You need to:
-1. Get every email from every node (`UNWIND`)
-2. Split each email on `@` to get the domain (`split(email, '@')[1]`)
-3. Group by domain and count how many distinct pages each domain appears on
-4. Filter to only domains that appear on more than one page (`WHERE size(...) > 1`)
+Nápověda: spočítejte `size(emails) + size(phones)`, seřaďte sestupně a vezměte první tři výsledky.
 
-> **Tip:** `split("hello@example.com", "@")[1]` returns `"example.com"`. The `[1]` picks the second element (index starts at 0).
->
-> **Tip:** `collect(DISTINCT n.url)` creates a list of unique URLs. You can use `size(...)` on that list to count them.
+Užitečná slova: `ORDER BY`, `DESC`, `LIMIT`
 
 ---
 
-### Task 4 — Find a target user by their phone number
+### Úkol 3 - Opakují se některé e-mailové domény na více stránkách?
 
-**Goal:** You have been given a phone number of a person of interest. Find every page on the crawled site where that number appears, and then find every other page that links to those pages.
+**Cíl:** Najděte domény za znakem `@`, které se objevují na více než jedné stránce.
 
-**The number to search for:** *(the instructor will write it on the board)*
+Postup:
 
-**Hint:** This is a two-step query.
+1. Rozbalte e-maily pomocí `UNWIND`.
+2. Rozdělte e-mail podle `@`: `split(email, '@')[1]`.
+3. Seskupte podle domény.
+4. Spočítejte, na kolika různých URL se doména objevuje.
 
-Step 1 — find the page(s) where the number appears:
+> **Tip:** `collect(DISTINCT n.url)` vytvoří seznam unikátních URL.
+
+---
+
+### Úkol 4 - Najděte osobu podle telefonního čísla
+
+**Cíl:** Máte telefonní číslo osoby, která vás zajímá. Najděte všechny stránky, kde se číslo objevuje, a pak všechny stránky, které na ně odkazují.
+
+**Číslo k hledání:** *(lektor ho doplní na tabuli)*
+
+Formát v databázi je bez mezer:
+
+- české číslo v lokálním formátu: `'777123456'`
+- mezinárodní číslo: `'+420777123456'`
+
+Krok 1 - najděte stránku:
 
 ```cypher
 MATCH (n)
-WHERE 'PHONE_NUMBER_HERE' IN n.phones
+WHERE 'PHONE_NUMBER_HERE' IN coalesce(n.phones, [])
 RETURN n.url, n.emails, n.phones
 ```
 
-Replace `PHONE_NUMBER_HERE` with the actual number. Note the format: `'420XXXXXXXXX'` for international, `'XXXXXXXXX'` for 9-digit local.
-
-Step 2 — find what links to those pages. You need a second `MATCH` that follows the `LINKS_TO` relationship backwards:
+Krok 2 - najděte, co na stránku odkazuje:
 
 ```cypher
 MATCH (n)
-WHERE 'PHONE_NUMBER_HERE' IN n.phones
+WHERE 'PHONE_NUMBER_HERE' IN coalesce(n.phones, [])
 MATCH (src)-[:LINKS_TO]->(n)
 RETURN src.url AS linked_from, n.url AS target_page
 ```
 
-> **Tip:** `(src)-[:LINKS_TO]->(n)` means "src has a link pointing to n". If you want to go the other direction — find what n links to — you would write `(n)-[:LINKS_TO]->(dst)`.
->
-> **Bonus:** Can you also retrieve every other phone number and email that appears on the same pages as your target? What does that tell you about who else might be connected to this person?
+> **Bonus:** Najdete na stejných stránkách další e-maily nebo telefony? Co to říká o souvislostech mezi lidmi, týmy nebo rolemi?
 
 ---
 
-## Section 5 — Answers
+## Sekce 5 - Řešení
 
-### Task 1 — Total unique contacts
+### Úkol 1 - Celkový počet unikátních kontaktů
 
 ```cypher
-// Count unique emails
-MATCH (n) WHERE size(n.emails) > 0
-UNWIND n.emails AS email
-WITH count(DISTINCT email) AS unique_emails
-
-// Count unique phones in a separate pass
-MATCH (m) WHERE size(m.phones) > 0
-UNWIND m.phones AS phone
-WITH unique_emails, count(DISTINCT phone) AS unique_phones
-
-RETURN unique_emails, unique_phones,
+CALL {
+  MATCH (n)
+  UNWIND coalesce(n.emails, []) AS email
+  RETURN count(DISTINCT toLower(email)) AS unique_emails
+}
+CALL {
+  MATCH (n)
+  UNWIND coalesce(n.phones, []) AS phone
+  RETURN count(DISTINCT phone) AS unique_phones
+}
+RETURN unique_emails,
+       unique_phones,
        unique_emails + unique_phones AS total_unique_contacts
 ```
 
-If you want to see all unique emails as a list:
+Seznam unikátních e-mailů:
 
 ```cypher
-MATCH (n) WHERE size(n.emails) > 0
-UNWIND n.emails AS email
-RETURN DISTINCT email
+MATCH (n)
+UNWIND coalesce(n.emails, []) AS email
+RETURN DISTINCT toLower(email) AS email
 ORDER BY email
 ```
 
-And all unique phone numbers:
+Seznam unikátních telefonních čísel:
 
 ```cypher
-MATCH (n) WHERE size(n.phones) > 0
-UNWIND n.phones AS phone
+MATCH (n)
+UNWIND coalesce(n.phones, []) AS phone
 RETURN DISTINCT phone
 ORDER BY phone
 ```
 
 ---
 
-### Task 2 — Top three leakiest pages
+### Úkol 2 - Tři stránky s největším počtem kontaktů
 
 ```cypher
 MATCH (n)
-WHERE size(n.emails) + size(n.phones) > 0
-RETURN n.url,
-       size(n.emails)              AS email_count,
-       size(n.phones)              AS phone_count,
-       size(n.emails) + size(n.phones) AS total_contacts
+WITH n,
+     size(coalesce(n.emails, [])) AS email_count,
+     size(coalesce(n.phones, [])) AS phone_count
+WITH n, email_count, phone_count, email_count + phone_count AS total_contacts
+WHERE total_contacts > 0
+RETURN n.url AS url,
+       email_count,
+       phone_count,
+       total_contacts
 ORDER BY total_contacts DESC
 LIMIT 3
 ```
 
 ---
 
-### Task 3 — Repeated email domains
+### Úkol 3 - Opakované e-mailové domény
 
 ```cypher
-MATCH (n) WHERE size(n.emails) > 0
-UNWIND n.emails AS email
-WITH split(email, '@')[1] AS domain,
+MATCH (n)
+UNWIND coalesce(n.emails, []) AS email
+WITH toLower(split(email, '@')[1]) AS domain,
      collect(DISTINCT n.url) AS pages
-WHERE size(pages) > 1
+WHERE domain IS NOT NULL AND size(pages) > 1
 RETURN domain,
        size(pages) AS page_count,
        pages
 ORDER BY page_count DESC
 ```
 
-What to look for in the results:
+Čeho si ve výsledcích všímat:
 
-- **High-count domains** (`@gmail.com`, `@seznam.cz`) mean many users are posting personal addresses publicly.
-- **Corporate domains appearing on many pages** mean employees are consistently using work addresses in public contexts — a phishing target list writes itself.
-- **Domains you don't recognize** are worth investigating separately — they may be subsidiaries, contractors, or third-party services integrated into the site.
+- vysoký počet firemních domén ukazuje, kde se veřejně vystavují pracovní kontakty,
+- osobní domény na firemním webu mohou být dobrými kandidáty na revizi,
+- neznámé domény mohou patřit dceřiným firmám, dodavatelům nebo externím službám.
 
 ---
 
-### Task 4 — Find target by phone number
+### Úkol 4 - Hledání podle telefonního čísla
 
-Basic lookup — find the page:
+Základní vyhledání:
 
 ```cypher
 MATCH (n)
-WHERE 'PHONE_NUMBER_HERE' IN n.phones
+WHERE 'PHONE_NUMBER_HERE' IN coalesce(n.phones, [])
 RETURN n.url, n.title, n.emails, n.phones
 ```
 
-Find what links to that page:
+Stránky, které na výsledek odkazují:
 
 ```cypher
 MATCH (n)
-WHERE 'PHONE_NUMBER_HERE' IN n.phones
+WHERE 'PHONE_NUMBER_HERE' IN coalesce(n.phones, [])
 MATCH (src)-[:LINKS_TO]->(n)
 RETURN src.url AS linked_from,
-       n.url   AS target_page,
+       n.url AS target_page,
        n.emails AS emails_on_target,
        n.phones AS phones_on_target
 ```
 
-Bonus — find co-occurring contacts on the same pages (who else appears alongside this person):
+Kontakty, které se objevují na stejné stránce:
 
 ```cypher
 MATCH (n)
-WHERE 'PHONE_NUMBER_HERE' IN n.phones
-UNWIND n.emails AS co_email
-RETURN n.url AS page, collect(DISTINCT co_email) AS other_emails_on_same_page
+WHERE 'PHONE_NUMBER_HERE' IN coalesce(n.phones, [])
+RETURN n.url AS page,
+       coalesce(n.emails, []) AS emails_on_same_page,
+       [phone IN coalesce(n.phones, []) WHERE phone <> 'PHONE_NUMBER_HERE'] AS other_phones_on_same_page
 ```
 
-And the full two-hop pivot — every page that references any email found alongside the target:
+Pivot přes dva kroky pomocí e-mailů nalezených vedle cílového čísla:
 
 ```cypher
 MATCH (n)
-WHERE 'PHONE_NUMBER_HERE' IN n.phones
-UNWIND n.emails AS co_email
-MATCH (m) WHERE co_email IN m.emails AND m <> n
+WHERE 'PHONE_NUMBER_HERE' IN coalesce(n.phones, [])
+UNWIND coalesce(n.emails, []) AS co_email
+MATCH (m)
+WHERE co_email IN coalesce(m.emails, []) AND m <> n
 RETURN n.url AS original_page,
        co_email AS shared_email,
        m.url AS also_appears_on
 ORDER BY co_email
 ```
 
-This last query is the core of what Maltego calls a "transform" — pivot from a known artifact (phone number) through a shared attribute (email) to discover related pages and identities. In a real engagement, you would keep pivoting until you either run out of data or find something actionable.
+Tohle je jádro grafové analýzy: začnete jedním artefaktem, přejdete přes sdílený atribut a objevíte další související stránky nebo identity.
 
 ---
 
-*Tool source: [PLACEHOLDER — INSERT REPOSITORY URL HERE]*
+## Sekce 6 - Ověřené zdroje
+
+Tyto body byly při úpravě prezentace ověřeny proti aktuálním oficiálním zdrojům:
+
+- Neo4j/Cypher: uzly a vztahy jsou základní prvky grafu; Cypher je dotazovací jazyk optimalizovaný pro grafy.
+  https://neo4j.com/docs/getting-started/cypher/
+  https://neo4j.com/docs/cypher-manual/current/queries/concepts/
+
+- Ceník Maltego: Basic je zdarma, Entry stojí 3 000 EUR ročně, Professional 7 500 EUR ročně a Enterprise se řeší individuálně.
+  https://www.maltego.com/pricing/
+
+- curl-cffi: podporuje napodobování TLS/JA3 fingerprintů prohlížečů, ale není to záruka obejití konkrétní ochrany.
+  https://curl-cffi.readthedocs.io/en/latest/
+
+- Amazon Neptune: plně spravovaná grafová databázová služba v AWS s podporou Gremlin, openCypher a SPARQL.
+  https://docs.aws.amazon.com/neptune/latest/userguide/intro.html
+
+- ArangoDB: multi-model databáze kombinující grafový model, JSON dokumenty a další datové modely.
+  https://docs.arango.ai/arangodb/
+
+- SpiderFoot: open-source framework pro automatizaci OSINT.
+  https://spiderfoot.org/
+
+- Recon-ng: modulární framework pro průzkum, který rozlišuje pasivní reconnaissance a aktivní discovery.
+  https://github.com/lanmaster53/recon-ng/wiki/Features
+
+- theHarvester: nástroj pro OSINT sběr jmen, e-mailů, IP adres, subdomén a URL z veřejných zdrojů.
+  https://github.com/laramies/theHarvester/blob/master/README.md
+
+---
+
+*Zdroj nástroje: https://github.com/Blacki005/python_crawler*

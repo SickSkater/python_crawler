@@ -29,7 +29,7 @@ from neo4j import GraphDatabase
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(threadName)s — %(message)s",
+    format="%(asctime)s [%(levelname)s] %(threadName)s - %(message)s",
     datefmt="%H:%M:%S",
 )
 log = logging.getLogger("crawler")
@@ -221,7 +221,7 @@ class GraphWriter:
                 try:
                     s.run(self._UPSERT_REL, src=src, dst=dst)
                 except Exception as e:
-                    log.debug("rel %s→%s skipped: %s", src, dst, e)
+                    log.debug("rel %s -> %s skipped: %s", src, dst, e)
 
     def url_exists(self, url: str) -> bool:
         """Return True if a node with this URL already exists in the database."""
@@ -275,9 +275,16 @@ class GraphWriter:
 # ── HTTP fetcher ──────────────────────────────────────────────────────────────
 class Fetcher:
     def __init__(self, timeout: int = DEFAULT_TIMEOUT, delay: float = DEFAULT_DELAY,
-                 cookies: Optional[dict[str, str]] = None):
+                 cookies: Optional[dict[str, str]] = None,
+                 cookie_domains: Optional[set[str]] = None):
         self.timeout = timeout
         self.delay   = delay
+        self._cookie_header = ""
+        self._cookie_domains = {
+            domain.lower()
+            for domain in (cookie_domains or set())
+            if domain
+        }
         if _CURL_CFFI:
             # curl_cffi replicates Chrome's exact TLS fingerprint (JA3),
             # which is required for cf_clearance cookies to be accepted.
@@ -285,7 +292,7 @@ class Fetcher:
             log.debug('Using curl_cffi with Chrome TLS fingerprint')
         else:
             log.warning(
-                'curl_cffi not available — falling back to requests. '
+                'curl_cffi not available - falling back to requests. '
                 'Cloudflare-protected sites will likely return 403. '
                 'Install with: pip install curl_cffi'
             )
@@ -312,14 +319,17 @@ class Fetcher:
             "Sec-Fetch-User": "?1",
         })
         if cookies:
-            # Inject as a raw Cookie header so the values are sent
-            # unconditionally regardless of domain/path matching in the
-            # requests cookie jar (which would otherwise silently drop
-            # cookies whose domain doesn't exactly match the request URL).
-            cookie_header = "; ".join(f"{k}={v}" for k, v in cookies.items())
-            self.session.headers["Cookie"] = cookie_header
-            log.debug("Injecting %d cookie(s): %s",
-                      len(cookies), ", ".join(cookies.keys()))
+            # The JSON format used by --cookies-file does not include domain
+            # metadata, so keep cookies scoped to the seed host(s). Otherwise
+            # a crawl that leaves the target domain could leak session cookies
+            # to unrelated sites.
+            self._cookie_header = "; ".join(f"{k}={v}" for k, v in cookies.items())
+            log.debug(
+                "Loaded %d cookie(s) for seed domain(s) %s: %s",
+                len(cookies),
+                ", ".join(sorted(self._cookie_domains)) or "(none)",
+                ", ".join(cookies.keys()),
+            )
         self._domain_last: dict[str, float] = {}
         self._domain_lock  = threading.Lock()
 
@@ -332,6 +342,15 @@ class Fetcher:
                 time.sleep(wait)
             self._domain_last[domain] = time.time()
 
+    def _cookie_headers_for(self, url: str) -> Optional[dict[str, str]]:
+        if not self._cookie_header:
+            return None
+        host = (urlparse(url).hostname or "").lower()
+        if any(host == domain or host.endswith("." + domain) for domain in self._cookie_domains):
+            return {"Cookie": self._cookie_header}
+        log.debug("Cookie header withheld for non-seed domain: %s", host)
+        return None
+
     def fetch(self, url: str) -> PageResult:
         self._polite_delay(url)
         result = PageResult(url=url, node_type="link")
@@ -341,6 +360,7 @@ class Fetcher:
                 timeout=self.timeout,
                 stream=True,
                 allow_redirects=True,
+                headers=self._cookie_headers_for(url),
             )
             result.status_code = resp.status_code
             ct = resp.headers.get("Content-Type", "")
@@ -351,7 +371,7 @@ class Fetcher:
             # Non-2xx: record the status but don't try to parse the body
             # (error pages / bot-challenge pages contain no useful links).
             if not (200 <= result.status_code < 300):
-                log.warning("HTTP %s for %s — skipping link extraction",
+                log.warning("HTTP %s for %s - skipping link extraction",
                             result.status_code, result.url)
                 return result
 
@@ -379,7 +399,7 @@ class Fetcher:
                 ):
                     log.warning(
                         "Bot-protection challenge page detected at %s "
-                        "(title: %r) — links extracted may be empty. "
+                        "(title: %r) - links extracted may be empty. "
                         "Consider adding cookies/session tokens or using "
                         "a headless browser for this domain.",
                         result.url, result.title,
@@ -509,10 +529,20 @@ class Crawler:
         self.url_deny       = [f.lower() for f in url_deny]
 
         self._seed_domains  = {urlparse(s).netloc for s in self.seeds}
+        self._seed_cookie_domains = {
+            parsed.hostname.lower()
+            for parsed in (urlparse(s) for s in self.seeds)
+            if parsed.hostname
+        }
         self._visited: set[str]    = set()
         self._visited_lock         = threading.Lock()
         self._queue: Queue         = Queue()
-        self._fetcher              = Fetcher(timeout=timeout, delay=delay, cookies=cookies)
+        self._fetcher              = Fetcher(
+            timeout=timeout,
+            delay=delay,
+            cookies=cookies,
+            cookie_domains=self._seed_cookie_domains,
+        )
         self._graph                = GraphWriter(neo4j_uri, neo4j_user, neo4j_password)
         self._stats                = {"crawled": 0, "errors": 0, "skipped": 0}
         self._stats_lock           = threading.Lock()
@@ -522,12 +552,12 @@ class Crawler:
     def run(self):
         if self.flat_list:
             log.info(
-                "Flat-list mode — fetching %d URL(s) exactly once, no link "
+                "Flat-list mode - fetching %d URL(s) exactly once, no link "
                 "following. Workers: %d",
                 len(self.seeds), self.workers,
             )
         else:
-            log.info("Starting crawl — seeds: %s, depth: %d, workers: %d",
+            log.info("Starting crawl - seeds: %s, depth: %d, workers: %d",
                      self.seeds, self.max_depth, self.workers)
         log.info("Press Ctrl+C to stop gracefully.")
 
@@ -537,7 +567,7 @@ class Crawler:
         existing = self._graph.load_visited_urls()
         if existing:
             log.info(
-                "Resuming — %d URL(s) already in database will be skipped "
+                "Resuming - %d URL(s) already in database will be skipped "
                 "(only new relationships will be recorded).",
                 len(existing),
             )
@@ -569,7 +599,7 @@ class Crawler:
 
         if self._stop.is_set():
             log.warning(
-                "Shutdown requested — waiting for in-flight requests to finish "
+                "Shutdown requested - waiting for in-flight requests to finish "
                 "(%d task(s) still queued will be discarded)...",
                 self._queue.qsize(),
             )
@@ -589,7 +619,7 @@ class Crawler:
 
         self._graph.close()
         log.info(
-            "Crawl finished — crawled: %d, errors: %d, skipped: %d",
+            "Crawl finished - crawled: %d, errors: %d, skipped: %d",
             self._stats["crawled"], self._stats["errors"], self._stats["skipped"],
         )
 
@@ -701,7 +731,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help=(
             "Path to a plain-text file with one URL per line. "
-            "Every URL in the file is fetched exactly once — no link "
+            "Every URL in the file is fetched exactly once - no link "
             "following, no depth traversal. Blank lines and lines starting "
             "with '#' are ignored. Useful for targeted extraction of "
             "emails and phone numbers from a known list of pages."
@@ -787,8 +817,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Path to a JSON file containing cookies in Firefox export format: "
             "Expected structure: {\"name\": \"value\", \"name2\": \"value2\", ...}. "
-            "In Firefox: DevTools (F12) → Storage → Cookies → "
-            "right-click the domain → Copy All as JSON."
+            "In Firefox: DevTools (F12) -> Storage -> Cookies -> "
+            "right-click the domain -> Copy All as JSON."
         ),
     )
     p.add_argument(
@@ -882,10 +912,10 @@ def main():
 
     # ── Start crawl ───────────────────────────────────────────────────────────
     if args.url_filters:
-        log.info("URL allow filter(s) active — following only links containing: %s",
+        log.info("URL allow filter(s) active - following only links containing: %s",
                  ", ".join(repr(f) for f in args.url_filters))
     if args.url_deny:
-        log.info("URL deny filter(s) active — skipping links containing: %s",
+        log.info("URL deny filter(s) active - skipping links containing: %s",
                  ", ".join(repr(f) for f in args.url_deny))
 
     crawler = Crawler(
@@ -907,7 +937,7 @@ def main():
     import signal
 
     def _signal_handler(sig, frame):
-        log.warning("Ctrl+C received — stopping after current requests finish...")
+        log.warning("Ctrl+C received - stopping after current requests finish...")
         crawler.stop()
 
     signal.signal(signal.SIGINT, _signal_handler)
